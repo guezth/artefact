@@ -19,6 +19,7 @@ import logging
 from typing import Any
 
 from . import config
+from . import guardrails
 
 logger = logging.getLogger("empório.observabilidade")
 
@@ -77,7 +78,7 @@ def start_trace(session_id: str | None, input_: Any) -> Any | None:
         return client.start_observation(
             name="chat",
             as_type="agent",
-            input=input_,
+            input=guardrails.sanitize(input_),
             metadata={"session_id": session_id} if session_id else None,
         )
     except Exception as exc:  # noqa: BLE001
@@ -94,7 +95,7 @@ def start_generation(parent: Any | None, model: str, input_: Any) -> Any | None:
             name="llm",
             as_type="generation",
             model=model,
-            input=input_,
+            input=guardrails.sanitize(input_),
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("erro ao iniciar generation: %s", exc)
@@ -109,7 +110,7 @@ def start_tool(parent: Any | None, name: str, arguments: dict) -> Any | None:
         return parent.start_observation(
             name=name,
             as_type="tool",
-            input=arguments,
+            input=guardrails.sanitize(arguments),
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("erro ao iniciar tool span: %s", exc)
@@ -122,6 +123,9 @@ def finish(span: Any | None, **kwargs: Any) -> None:
         return
     try:
         if kwargs:
+            # Sanitiza saída/status antes de enviar ao Langfuse.
+            kwargs = {k: (guardrails.sanitize(v) if k in ("output", "status_message") else v)
+                      for k, v in kwargs.items()}
             span.update(**kwargs)
     except Exception as exc:  # noqa: BLE001
         logger.debug("erro ao atualizar observação: %s", exc)

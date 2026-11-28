@@ -1,6 +1,7 @@
 """Loop de function calling (ReAct) do agente."""
 from __future__ import annotations
 
+import json
 import logging
 import time
 
@@ -67,12 +68,23 @@ def run_agent(user_message: str, history: list[dict],
                 fn = tc.get("function", {})
                 name = fn.get("name", "")
                 args = parse_tool_arguments(fn.get("arguments", {}))
-                logger.info("tool call -> %s(%s)", name, args)
+                # Sanitiza argumentos/resultado para log, trace público e Langfuse
+                # (o contexto do LLM continua com o resultado bruto).
+                safe_args = guardrails.sanitize(args)
+                logger.info("tool call -> %s(%s)", name, safe_args)
 
-                tool_span = observability.start_tool(trace, name, args)
-                result = execute_tool(name, args)
-                observability.finish(tool_span, output=result)
-                trace_calls.append({"tool": name, "arguments": args, "result": result})
+                tool_span = observability.start_tool(trace, name, safe_args)
+                try:
+                    result = execute_tool(name, args, deadline=deadline)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("falha na ferramenta %s: %s", name, exc)
+                    result = json.dumps(
+                        {"error": f"Não consegui consultar {name}. Pode tentar de novo?"},
+                        ensure_ascii=False,
+                    )
+                safe_result = guardrails.sanitize(result)
+                observability.finish(tool_span, output=safe_result)
+                trace_calls.append({"tool": name, "arguments": safe_args, "result": safe_result})
 
                 messages.append({
                     "role": "tool",
@@ -80,9 +92,13 @@ def run_agent(user_message: str, history: list[dict],
                     "tool_name": name,
                 })
 
-        # Guardrail de saída: garante que nenhum PII chegue ao usuário, mesmo que o
-        # modelo tenha alucinado um nome/e-mail.
+        # Guardrails de saída: (1) redação de PII e (2) validação de grounding — se a
+        # resposta citar um preço que não veio de nenhuma ferramenta, descarta e usa fallback.
         reply = guardrails.redact_pii(reply)
+        grounded, reason = guardrails.validate_grounding(reply, trace_calls)
+        if not grounded:
+            logger.warning("resposta sem grounding (%s); usando fallback", reason)
+            reply = FALLBACK_MESSAGE
     finally:
         observability.finish(trace, output=reply)
         observability.flush()
