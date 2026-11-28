@@ -116,8 +116,8 @@ curl -s -X POST http://localhost:8000/chat \
 Para rodar no Portainer (ou `docker compose up`), o `docker-compose.yml` sobe dois serviços:
 
 - **`api`** — FastAPI na porta **8000** (acessível direto via curl);
-- **`web`** — nginx servindo a UI na porta **8080** e fazendo proxy de `/chat` e `/health`
-  para o container `api`.
+- **`web`** — nginx (proxy reverso) na porta **8080**, encaminhando tudo para o container
+  `api` — que serve a UI com a URL pública da API injetada.
 
 ```bash
 docker compose up -d --build
@@ -126,6 +126,15 @@ docker compose up -d --build
 Depois: UI em `http://localhost:8080` e API em `http://localhost:8000`.
 
 > Os containers acessam o Ollama remoto via `OLLAMA_BASE_URL` (não há Ollama no compose).
+
+### URLs de produção
+
+- **UI (chat):** https://artefact.t2o.com.br
+- **API:** https://artefact-api.t2o.com.br
+
+A interface chama a API pela URL pública configurada em `API_BASE_URL` (no `.env`). Em
+desenvolvimento local essa variável fica vazia (mesma origem); em produção, aponte para
+`https://artefact-api.t2o.com.br`.
 
 ## Observabilidade (Langfuse)
 

@@ -136,9 +136,9 @@
   </footer>
 
   <script>
-    // Base da API. Vazio = mesma origem (FastAPI servindo a UI, ou nginx com proxy).
-    // Em setup com duas portas sem proxy, defina window.API_BASE no HTML ou aqui.
-    const API_BASE = window.API_BASE || "";
+    // Base da API. "__API_BASE_URL__" é substituído pelo servidor (config.API_BASE_URL).
+    // Vazio = mesma origem; em produção aponta para a API pública.
+    const API_BASE = window.API_BASE || "__API_BASE_URL__";
 
     const chatEl = document.getElementById("chat");
     const input = document.getElementById("input");

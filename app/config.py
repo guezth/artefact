@@ -38,3 +38,8 @@ FALLBACK_RESERVE = float(os.getenv("FALLBACK_RESERVE", "5.0"))
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "")  # opcional (self-hosted)
+
+# --- UI / API pública ----------------------------------------------------
+# URL pública da API usada pela interface (ex.: https://artefact-api.t2o.com.br).
+# Vazio = mesma origem (dev local). Injetado no HTML servido pela rota `/`.
+API_BASE_URL = os.getenv("API_BASE_URL", "")

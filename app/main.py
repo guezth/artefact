@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -70,10 +70,12 @@ def chat_endpoint(req: ChatRequest) -> ChatResponse:
                         tool_calls=result["tool_calls"])
 
 
-# Servir a UI no raiz (útil ao rodar localmente com `uvicorn app.main:app`).
+# Servir a UI no raiz, injetando a URL pública da API (config.API_BASE_URL).
 @app.get("/", include_in_schema=False)
-def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+def index() -> HTMLResponse:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = html.replace("__API_BASE_URL__", config.API_BASE_URL)
+    return HTMLResponse(html)
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
