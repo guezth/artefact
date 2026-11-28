@@ -177,8 +177,9 @@ Duas formas de usar:
   `gemma4:31b-cloud` cobre indisponibilidades do modelo principal sem interromper o atendimento.
 - **Timeout**: o agente tem um orçamento de tempo de `RESPONSE_TIMEOUT` (padrão **20s**) para
   produzir a resposta. A cadeia tenta o kimi e, em falha, o gemma, respeitando o tempo restante;
-  se o prazo esgotar (ou os dois modelos falharem), devolve uma mensagem amigável
-  (*"não consegui te responder, pode tentar de novo?"*) em vez de travar ou alucinar.
+  uma reserva (`FALLBACK_RESERVE`) garante tempo para o modelo secundário, e o deadline também é
+  propagado para a geração de embeddings (RAG). Se o prazo esgotar (ou os modelos falharem),
+  devolve uma mensagem amigável (*"não consegui te responder, pode tentar de novo?"*).
 - **Idioma do atendimento**: o agente **segue o idioma do cliente** — se a conversa começa
   em português, responde em português; se começa em inglês (ou outro idioma), segue nesse
   idioma. Não há tradução forçada: a regra vive no system prompt, e o português é o padrão
@@ -199,8 +200,12 @@ Duas formas de usar:
 - **Guardrails (defesa em profundidade)**: proteção contra prompt injection em duas camadas —
   (1) instruções de segurança no system prompt (entrada tratada como dado não confiável) e
   (2) redação determinística de PII na saída (`guardrails.redact_pii` remove e-mails e nomes de
-  clientes, mesmo que o modelo alucine). Entradas suspeitas são sinalizadas por heurística
-  (`detect_injection`) para log/observabilidade.
+  clientes, mesmo que o modelo alucine). A sanitização é aplicada em **todo o fluxo** — resposta,
+  `tool_calls` público, logs e spans do Langfuse (`guardrails.sanitize`). Entradas suspeitas são
+  sinalizadas por heurística (`detect_injection`).
+- **Anti-alucinação (grounding)**: antes de entregar a resposta, `guardrails.validate_grounding`
+  verifica se preços citados vieram de alguma ferramenta de preço; se um valor não estiver
+  fundamentado, a resposta é descartada em favor de um fallback.
 - **Evaluation**: harness em `eval/eval_agent.py` que roda 6 cenários contra o agente e verifica
   propriedades observáveis (roteamento de ferramenta, ausência de PII, sem quantidade exata em
   estoque, recusa de fora-de-escopo e de injeção), com saída de sucesso/falha e exit code.
