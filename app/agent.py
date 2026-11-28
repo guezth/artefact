@@ -5,6 +5,7 @@ import logging
 import time
 
 from . import config
+from . import guardrails
 from . import observability
 from .llm import chat, parse_tool_arguments
 from .prompts import SYSTEM_PROMPT
@@ -38,6 +39,9 @@ def run_agent(user_message: str, history: list[dict],
     deadline = time.monotonic() + config.RESPONSE_TIMEOUT
     trace = observability.start_trace(session_id, user_message)
     reply = FALLBACK_MESSAGE
+
+    if guardrails.detect_injection(user_message):
+        logger.warning("possível prompt injection detectado na entrada")
 
     try:
         for step in range(config.MAX_AGENT_STEPS):
@@ -75,6 +79,10 @@ def run_agent(user_message: str, history: list[dict],
                     "content": result,
                     "tool_name": name,
                 })
+
+        # Guardrail de saída: garante que nenhum PII chegue ao usuário, mesmo que o
+        # modelo tenha alucinado um nome/e-mail.
+        reply = guardrails.redact_pii(reply)
     finally:
         observability.finish(trace, output=reply)
         observability.flush()
