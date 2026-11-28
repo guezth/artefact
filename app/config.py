@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # --- Ollama -------------------------------------------------------------
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://161.97.187.233:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "deepseek-v4-pro:cloud")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "kimi-k2.5:cloud")
 OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "embeddinggemma:latest")
 # Fallback opcional para o chat, caso o modelo principal falhe.
 OLLAMA_MODEL_FALLBACK = os.getenv("OLLAMA_MODEL_FALLBACK", "gemma4:31b-cloud")
@@ -26,3 +26,12 @@ PDF_PATH = Path(os.getenv("PDF_PATH", DATA_DIR / "politicas_da_loja.pdf"))
 MAX_AGENT_STEPS = int(os.getenv("MAX_AGENT_STEPS", "8"))
 TOP_K_POLICIES = int(os.getenv("TOP_K_POLICIES", "3"))
 REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "120.0"))
+# Orçamento total de tempo (segundos) para o agente produzir uma resposta.
+# Se exceder, o agente devolve uma mensagem amigável de "tente de novo".
+RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "20.0"))
+
+# --- Observabilidade (Langfuse) -----------------------------------------
+# Opt-in: sem chaves configuradas, o tracing fica desativado.
+LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
+LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
+LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "")  # opcional (self-hosted)

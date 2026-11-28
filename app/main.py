@@ -56,7 +56,7 @@ def chat_endpoint(req: ChatRequest) -> ChatResponse:
     history = _sessions.get(session_id, [])
 
     try:
-        result = run_agent(req.message, history)
+        result = run_agent(req.message, history, session_id=session_id)
     except Exception as exc:  # noqa: BLE001
         logging.exception("erro no agente")
         raise HTTPException(status_code=502, detail=f"Erro ao processar a mensagem: {exc}")
