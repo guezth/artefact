@@ -52,10 +52,12 @@ app/
   tools.py              # definições + implementações das ferramentas
   agent.py              # loop de function calling (ReAct)
   prompts.py            # system prompt / persona
+  guardrails.py         # redação de PII + detecção de prompt injection
   observability.py      # traces/spans no Langfuse (opt-in)
   main.py               # FastAPI (/chat, /health) + serve a UI
 static/index.html       # chat UI (HTML/CSS/JS vanilla)
 examples/               # 5 conversas de exemplo
+eval/eval_agent.py      # harness de avaliação (6 cenários com asserts)
 ```
 
 ## Ferramentas (function calling)
@@ -194,6 +196,14 @@ Duas formas de usar:
 - **Observabilidade**: traces/spans no Langfuse (agente → geração LLM → ferramenta), com modelo,
   tokens e latência por tentativa. É opt-in (sem chaves = desativado) e não-bloqueante — falhas
   do Langfuse nunca afetam o atendimento.
+- **Guardrails (defesa em profundidade)**: proteção contra prompt injection em duas camadas —
+  (1) instruções de segurança no system prompt (entrada tratada como dado não confiável) e
+  (2) redação determinística de PII na saída (`guardrails.redact_pii` remove e-mails e nomes de
+  clientes, mesmo que o modelo alucine). Entradas suspeitas são sinalizadas por heurística
+  (`detect_injection`) para log/observabilidade.
+- **Evaluation**: harness em `eval/eval_agent.py` que roda 6 cenários contra o agente e verifica
+  propriedades observáveis (roteamento de ferramenta, ausência de PII, sem quantidade exata em
+  estoque, recusa de fora-de-escopo e de injeção), com saída de sucesso/falha e exit code.
 
 ## Limitações conhecidas
 
@@ -201,10 +211,19 @@ Duas formas de usar:
   extração produz `�` em acentos. O `rag.py` remove o `U+FFFD` e normaliza acentos (NFC/NFKD)
   de forma consistente **em chunks e queries**, preservando a recuperação semântica; o texto
   bruto não é exibido ao cliente (apenas guia a resposta do LLM).
-- **Histórico em memória**: perdido ao reiniciar o processo.
 - **Busca de produtos**: heurística por sobreposição de tokens (sem índice invertido/Levenshtein),
   adequada ao tamanho do dataset.
 - **Sem streaming** da resposta ao front (a UI aguarda a resposta completa).
+
+## O que eu faria com mais tempo
+
+- **Session management**: autenticação real do cliente (login/JWT) atrelada à sessão. Hoje a
+  conversa é identificada apenas por um `session_id` efêmero; o e-mail é usado só para validar
+  a identidade na consulta de pedido.
+- **Memory**: persistir o histórico em Redis/Postgres em vez de em memória (hoje se perde ao
+  reiniciar o processo), com janela deslizante configurável e eventual sumarização da conversa.
+- **Escalonamento humano**: quando o agente não conseguir resolver (timeout, incerteza ou pedido
+  explícito), encaminhar a um atendente humano via WhatsApp/telefone (contatos já no manual).
 
 ## Uso de Claude Code neste projeto
 
@@ -221,3 +240,4 @@ progressivos também foram realizados com o Claude Code.
 3. Abrir `http://localhost:8000` → chat HTML.
 4. Conferir via `curl` os 5 cenários de `examples/` — as ferramentas chamadas aparecem nos logs
    (`tool call -> ...`) e no campo `tool_calls` da resposta.
+5. Rodar o harness de avaliação: `python eval/eval_agent.py` (espera-se 6/6 cenários PASS).
