@@ -12,7 +12,9 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # --- Ollama -------------------------------------------------------------
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://161.97.187.233:11434")
+# Atenção: não exponha o endereço real do seu servidor Ollama aqui; use o .env
+# local (ignorado) para isso.
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "kimi-k2.5:cloud")
 OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "embeddinggemma:latest")
 # Fallback opcional para o chat, caso o modelo principal falhe.
@@ -43,3 +45,8 @@ LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "")  # opcional (self-hosted)
 # URL pública da API usada pela interface (ex.: https://artefact-api.t2o.com.br).
 # Vazio = mesma origem (dev local). Injetado no HTML servido pela rota `/`.
 API_BASE_URL = os.getenv("API_BASE_URL", "")
+
+# --- Debug ---------------------------------------------------------------
+# Quando ativo, a API expõe o campo `tool_calls` (trace das ferramentas) na
+# resposta. Em produção, mantenha desativado (não expõe dados internos).
+DEBUG = os.getenv("DEBUG", "").lower() in ("1", "true", "yes", "on")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -18,7 +19,21 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 
 STATIC_DIR = config.BASE_DIR / "static"
 
-app = FastAPI(title="Empório da Música — Agente de Atendimento")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Pré-carrega os embeddings do RAG para a primeira consulta não estourar o deadline."""
+    try:
+        from .rag import _load_embedding_matrix  # import tardio (pymupdf/llm)
+        _load_embedding_matrix()
+        logging.getLogger("empório.main").info("embeddings do RAG pré-carregados")
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("empório.main").warning(
+            "falha ao pré-carregar embeddings (serão carregados sob demanda): %s", exc)
+    yield
+
+
+app = FastAPI(title="Empório da Música — Agente de Atendimento", lifespan=lifespan)
 
 # Permite que a UI (mesmo em outro domínio/porta no Docker) chame a API.
 app.add_middleware(
@@ -67,7 +82,7 @@ def chat_endpoint(req: ChatRequest) -> ChatResponse:
     _sessions[session_id] = history[-40:]  # janela deslizante
 
     return ChatResponse(session_id=session_id, reply=result["content"],
-                        tool_calls=result["tool_calls"])
+                        tool_calls=result["tool_calls"] if config.DEBUG else [])
 
 
 # Servir a UI no raiz, injetando a URL pública da API (config.API_BASE_URL).
