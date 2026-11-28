@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,14 +23,17 @@ STATIC_DIR = config.BASE_DIR / "static"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Pré-carrega os embeddings do RAG para a primeira consulta não estourar o deadline."""
-    try:
-        from .rag import _load_embedding_matrix  # import tardio (pymupdf/llm)
-        _load_embedding_matrix()
-        logging.getLogger("empório.main").info("embeddings do RAG pré-carregados")
-    except Exception as exc:  # noqa: BLE001
-        logging.getLogger("empório.main").warning(
-            "falha ao pré-carregar embeddings (serão carregados sob demanda): %s", exc)
+    """Aquece os embeddings do RAG em background, sem bloquear o startup."""
+    def _warmup() -> None:
+        try:
+            from .rag import _load_embedding_matrix  # import tardio (pymupdf/llm)
+            _load_embedding_matrix()
+            logging.getLogger("empório.main").info("embeddings do RAG pré-carregados")
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("empório.main").warning(
+                "falha ao pré-carregar embeddings (serão carregados sob demanda): %s", exc)
+
+    threading.Thread(target=_warmup, daemon=True).start()
     yield
 
 
