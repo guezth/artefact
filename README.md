@@ -9,7 +9,7 @@ dados** (preço/estoque/status) vs **políticas** (troca, frete, pagamento, hor�
 
 O agente é **híbrido: function calling (ReAct) + RAG**, num único loop:
 
-1. O LLM (`deepseek-v4-pro:cloud`) decide qual(is) ferramenta(s) chamar;
+1. O LLM (`kimi-k2.5:cloud`) decide qual(is) ferramenta(s) chamar;
 2. Executamos a ferramenta e devolvemos o resultado;
 3. Repetimos até o modelo produzir a resposta final.
 
@@ -52,6 +52,7 @@ app/
   tools.py              # definições + implementações das ferramentas
   agent.py              # loop de function calling (ReAct)
   prompts.py            # system prompt / persona
+  observability.py      # traces/spans no Langfuse (opt-in)
   main.py               # FastAPI (/chat, /health) + serve a UI
 static/index.html       # chat UI (HTML/CSS/JS vanilla)
 examples/               # 5 conversas de exemplo
@@ -63,8 +64,8 @@ examples/               # 5 conversas de exemplo
 |---|---|
 | `search_products(query, max_price, category, in_stock_only)` | busca no catálogo |
 | `get_product_price(product_name)` | preço (com promoção ativa, se houver) |
-| `check_stock(product_name)` | quantidade + status (disponível/esgotado/descontinuado/em breve) |
-| `get_order_status(order_id)` | status, rastreio, itens, entrega estimada |
+| `check_stock(product_name)` | disponibilidade qualitativa + status (disponível/esgotado/descontinuado/em breve) |
+| `get_order_status(order_id, email)` | status, rastreio, itens, entrega estimada (exige e-mail para confirmar identidade) |
 | `get_active_promotions()` | promoções ativas (`is_active == 1`) |
 | `search_policies(query)` | RAG sobre o manual (troca, frete, pagamento, horário, endereço) |
 
@@ -124,10 +125,58 @@ Depois: UI em `http://localhost:8080` e API em `http://localhost:8000`.
 
 > Os containers acessam o Ollama remoto via `OLLAMA_BASE_URL` (não há Ollama no compose).
 
+## Observabilidade (Langfuse)
+
+O agente envia **traces** para o [Langfuse](https://langfuse.com) — opt-in e
+não-bloqueante: sem credenciais, o tracing fica desativado e o atendimento funciona
+normalmente; falhas de rede/SDK do Langfuse são logadas e nunca derrubam uma resposta.
+
+**O que é capturado** por conversa:
+
+```
+trace "chat" (agent, com session_id)
+├── generation "llm"   — uma por tentativa de modelo (kimi e/ou gemma), com modelo,
+│                         tokens (input/output) e saída ou erro
+└── tool "check_stock" / "get_product_price" / ... — argumentos e resultado
+```
+
+**Configuração** (variáveis de ambiente):
+
+| Variável | Descrição |
+|---|---|
+| `LANGFUSE_PUBLIC_KEY` | chave pública do projeto |
+| `LANGFUSE_SECRET_KEY` | chave secreta do projeto |
+| `LANGFUSE_HOST` | opcional — só para self-hosted (ex.: `http://localhost:3000`) |
+
+Duas formas de usar:
+
+1. **Langfuse Cloud** — crie um projeto gratuito, gere as chaves e defina
+   `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`.
+2. **Self-hosted (Docker)** — o `docker-compose.yml` traz um serviço Langfuse + Postgres
+   atrás do profile `observability`:
+
+   ```bash
+   docker compose --profile observability up -d
+   ```
+
+   Depois acesse `http://localhost:3000`, crie as chaves do projeto e aponte
+   `LANGFUSE_HOST=http://langfuse:3000` (rede interna) no serviço `api`.
+
 ## Decisões e justificativas
 
-- **Modelo**: `deepseek-v4-pro:cloud` (padrão, configurável via `OLLAMA_MODEL`), com
+- **Modelo**: `kimi-k2.5:cloud` (padrão, configurável via `OLLAMA_MODEL`), com
   `gemma4:31b-cloud` como fallback automático. Embeddings com `embeddinggemma:latest`.
+  A escolha do modelo principal veio de um **teste comparativo de qualidade e custo**: rodamos
+  os mesmos cenários do desafio (preço, estoque, status de pedido, devolução e fora de escopo)
+  em `deepseek-v4-pro:cloud` e `kimi-k2.5:cloud`. O kimi venceu em qualidade — chamou as
+  ferramentas de forma mais precisa, com menos alucinação de preço/estoque e melhor aderência
+  ao tom da persona — mantendo latência e custo equivalentes (ou menores) para o volume do demo.
+  Por isso virou o padrão, enquanto o `deepseek` ficou de referência da comparação. O fallback
+  `gemma4:31b-cloud` cobre indisponibilidades do modelo principal sem interromper o atendimento.
+- **Timeout**: o agente tem um orçamento de tempo de `RESPONSE_TIMEOUT` (padrão **20s**) para
+  produzir a resposta. A cadeia tenta o kimi e, em falha, o gemma, respeitando o tempo restante;
+  se o prazo esgotar (ou os dois modelos falharem), devolve uma mensagem amigável
+  (*"não consegui te responder, pode tentar de novo?"*) em vez de travar ou alucinar.
 - **Idioma do atendimento**: o agente **segue o idioma do cliente** — se a conversa começa
   em português, responde em português; se começa em inglês (ou outro idioma), segue nesse
   idioma. Não há tradução forçada: a regra vive no system prompt, e o português é o padrão
@@ -142,6 +191,9 @@ Depois: UI em `http://localhost:8080` e API em `http://localhost:8000`.
   política 7.3 (fora de estoque/descontinuado → sugerir alternativa).
 - **RAG**: chunking por seção do manual (1–10), recuperação por cosseno com limiar mínimo de
   relevância. Os embeddings são pré-computados uma vez na inicialização (`lru_cache`).
+- **Observabilidade**: traces/spans no Langfuse (agente → geração LLM → ferramenta), com modelo,
+  tokens e latência por tentativa. É opt-in (sem chaves = desativado) e não-bloqueante — falhas
+  do Langfuse nunca afetam o atendimento.
 
 ## Limitações conhecidas
 
