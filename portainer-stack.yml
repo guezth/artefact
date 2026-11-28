@@ -14,7 +14,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      OLLAMA_BASE_URL: http://SEU_OLLAMA_DE_PRODUCAO:11434   # <- ajustar
+      OLLAMA_BASE_URL: http://161.97.187.233:11434
       OLLAMA_MODEL: kimi-k2.5:cloud
       OLLAMA_MODEL_FALLBACK: gemma4:31b-cloud
       OLLAMA_EMBED_MODEL: embeddinggemma:latest
