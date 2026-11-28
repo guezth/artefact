@@ -128,6 +128,12 @@ Depois: UI em `http://localhost:8080` e API em `http://localhost:8000`.
 
 - **Modelo**: `deepseek-v4-pro:cloud` (padrão, configurável via `OLLAMA_MODEL`), com
   `gemma4:31b-cloud` como fallback automático. Embeddings com `embeddinggemma:latest`.
+- **Idioma do atendimento**: o agente **segue o idioma do cliente** — se a conversa começa
+  em português, responde em português; se começa em inglês (ou outro idioma), segue nesse
+  idioma. Não há tradução forçada: a regra vive no system prompt, e o português é o padrão
+  quando o idioma não está claro. Os dados (catálogo, manual) continuam em português, e a
+  recuperação (RAG + busca por tokens) é multilíngue o suficiente para casar termos como
+  "guitar"→"guitarra" e "return policy"→seções do manual.
 - **Histórico**: em memória por `session_id` (janela deslizante de 40 mensagens). Suficiente
   para o demo; persistência em disco/Redis fica como melhoria futura.
 - **Dados**: `price_brl` → float; `specs` (JSON string) → dict; normalização de nomes
