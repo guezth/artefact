@@ -58,6 +58,7 @@ app/
 static/index.html       # chat UI (HTML/CSS/JS vanilla)
 examples/               # 5 conversas de exemplo
 eval/eval_agent.py      # harness de avaliação (6 cenários com asserts)
+tests/test_unit.py      # testes unitários determinísticos (sem LLM)
 ```
 
 ## Ferramentas (function calling)
@@ -110,6 +111,19 @@ curl -s -X POST http://localhost:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"message": "Qual o preço do Yamaha C40?", "session_id": "teste"}'
 ```
+
+## Configuração (ambientes)
+
+As URLs são diferentes entre **local** e **produção** e são definidas por variáveis de ambiente
+(no `.env`, ignorado pelo git):
+
+| Variável | Local (dev) | Produção |
+|---|---|---|
+| `OLLAMA_BASE_URL` | seu servidor Ollama (ex.: `http://localhost:11434` ou um remoto) | Ollama do ambiente produtivo |
+| `API_BASE_URL` | vazio (mesma origem / localhost) | `https://artefact-api.t2o.com.br` |
+
+> O endereço real do Ollama nunca fica no repositório: o `.env.example` traz apenas o default
+> `localhost`, e cada ambiente define o seu no `.env` local.
 
 ## Docker (duas portas: API + UI)
 
@@ -213,8 +227,19 @@ Duas formas de usar:
   `tool_calls` público, logs e spans do Langfuse (`guardrails.sanitize`). Entradas suspeitas são
   sinalizadas por heurística (`detect_injection`).
 - **Anti-alucinação (grounding)**: antes de entregar a resposta, `guardrails.validate_grounding`
-  verifica se preços citados vieram de alguma ferramenta de preço; se um valor não estiver
-  fundamentado, a resposta é descartada em favor de um fallback.
+  verifica se preços citados vieram de alguma ferramenta de preço. A comparação é **exata**
+  (Decimal, sem tolerância), usa apenas os *resultados* das ferramentas como evidência (não os
+  argumentos) e associa o preço ao produto citado. Se um valor não estiver fundamentado, a
+  resposta é descartada em favor de um fallback.
+- **Exposição mínima da API**: o campo `tool_calls` (trace das ferramentas) só é retornado com
+  `DEBUG=1`; em produção, a resposta contém apenas o texto final. O endereço do servidor Ollama
+  não fica no repositório (default `localhost`; use o `.env` local para o endereço real).
+- **Testes unitários determinísticos** (sem LLM) em `tests/test_unit.py`, cobrindo redação de PII,
+  detecção de injeção, grounding (comparação exata/associação), busca de produtos e argumentos
+  inválidos (`python -m unittest tests.test_unit -v`).
+- **Estratégia de memória**: preço/estoque são dados dinâmicos — o agente **sempre reconsulta** a
+  ferramenta a cada pergunta (o histórico serve de contexto, nunca de fonte de preço). Isso evita
+  falsos negativos no grounding e garante informação atualizada.
 - **Evaluation**: harness em `eval/eval_agent.py` que roda 6 cenários contra o agente e verifica
   propriedades observáveis (roteamento de ferramenta, ausência de PII, sem quantidade exata em
   estoque, recusa de fora-de-escopo e de injeção), com saída de sucesso/falha e exit code.
@@ -238,6 +263,12 @@ Duas formas de usar:
   reiniciar o processo), com janela deslizante configurável e eventual sumarização da conversa.
 - **Escalonamento humano**: quando o agente não conseguir resolver (timeout, incerteza ou pedido
   explícito), encaminhar a um atendente humano via WhatsApp/telefone (contatos já no manual).
+- **Mais testes**: expandir a cobertura de testes unitários (guardrails, busca, ferramentas) e
+  transformar o harness de `eval/` em suíte automatizada com `pytest`, com relatório de cobertura.
+- **Quality gates no GitHub**: CI com lint (ruff/mypy), testes unitários e o harness de avaliação
+  rodando a cada PR, bloqueando merge em caso de falha (branch protection).
+- **Deploy automático**: pipeline de CI/CD com GitHub Actions para build da imagem Docker e deploy
+  automático nos ambientes (staging → produção) a cada merge na `main`.
 
 ## Uso de Claude Code neste projeto
 
