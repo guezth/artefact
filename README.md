@@ -1,290 +1,303 @@
-# Empório da Música — Agente de Atendimento
+# Empório da Música — Customer Service Agent
 
-Prototipo de um agente de atendimento em **Python** para a loja fictícia *Empório da Música*
-(Campo Grande/MS). O agente assume a persona da loja, responde com base nos dados reais
-(catálogo, estoque, pedidos, promoções) e no manual de políticas, e sabe **quando consultar
-dados** (preço/estoque/status) vs **políticas** (troca, frete, pagamento, horário).
+**Repository:** https://github.com/guezth/artefact
 
-## Arquitetura
+A prototype customer service agent in **Python** for the fictional store *Empório da Música*
+(Campo Grande/MS, Brazil). The agent assumes the store's persona, answers based on real data
+(catalog, stock, orders, promotions) and the policy manual, and knows **when to query data**
+(price/stock/status) versus **policies** (returns, shipping, payment, business hours).
 
-O agente é **híbrido: function calling (ReAct) + RAG**, num único loop:
+## Architecture
 
-1. O LLM (`kimi-k2.5:cloud`) decide qual(is) ferramenta(s) chamar;
-2. Executamos a ferramenta e devolvemos o resultado;
-3. Repetimos até o modelo produzir a resposta final.
+The agent is **hybrid: function calling (ReAct) + RAG**, in a single loop:
 
-As ferramentas são de dois tipos:
+1. The LLM (`kimi-k2.5:cloud`) decides which tool(s) to call;
+2. We run the tool and return its result;
+3. Repeat until the model produces the final answer.
 
-- **Dados estruturados** — consulta determinística nos CSVs via `pandas` (`search_products`,
-  `get_product_price`, `check_stock`, `get_order_status`, `get_active_promotions`). Dados de
-  preço/estoque **nunca** saem do modelo diretamente: evitam alucinação e atendem à regra
-  explícita do manual (*"nunca informar preço/estoque sem consultar o sistema"*).
-- **Políticas** — RAG sobre o PDF do manual (`search_policies`), usando embeddings
-  `embeddinggemma` (dim 768) + similaridade de cosseno em `numpy` (sem vector DB externo).
+There are two kinds of tools:
 
-**Por que essa divisão?** Dados tabulares (preço, estoque, pedido) pedem consulta determinística
-e exata; o manual é texto não-estruturado, onde a busca semântica faz mais sentido. Um único
-modelo decide o roteamento, o que simplifica o fluxo (sem orquestrador explícito).
+- **Structured data** — deterministic queries over the CSVs via `pandas` (`search_products`,
+  `get_product_price`, `check_stock`, `get_order_status`, `get_active_promotions`). Price/stock
+  data **never** comes straight from the model: this avoids hallucination and satisfies the
+  explicit manual rule (*"never report price/stock without querying the system"*).
+- **Policies** — RAG over the manual PDF (`search_policies`), using `embeddinggemma` embeddings
+  (dim 768) + cosine similarity in `numpy` (no external vector DB).
 
-### Fluxo
+**Why this split?** Tabular data (price, stock, orders) calls for deterministic, exact queries;
+the manual is unstructured text, where semantic search makes more sense. A single model decides
+the routing, which simplifies the flow (no explicit orchestrator).
+
+### Flow
 
 ```
-usuário ─► /chat ─► loop ReAct ─► LLM (tool_calls?) ─► executa ferramenta ─► LLM ─► resposta
-                         ▲                                        │
-                         └────────────────────────────────────────┘
+user ─► /chat ─► ReAct loop ─► LLM (tool_calls?) ─► run tool ─► LLM ─► answer
+                        ▲                                │
+                        └────────────────────────────────┘
 ```
 
-## Estrutura do projeto
+## Project structure
 
 ```
 README.md
 requirements.txt
 .env.example            # OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_EMBED_MODEL
-Dockerfile              # imagem da API
-docker-compose.yml      # API (porta 8000) + UI nginx (porta 8080)
-nginx.conf              # proxy da UI -> API
+Dockerfile              # API image
+Dockerfile.nginx        # nginx image (reverse proxy)
+docker-compose.yml      # API (port 8000) + nginx UI (port 8080)
+nginx.conf              # UI -> API proxy
+portainer-stack.yml     # deploy stack for Portainer
 data/                   # CSVs + politicas_da_loja.pdf
 app/
-  config.py             # leitura de env
-  llm.py                # cliente HTTP do Ollama (chat + embeddings)
+  config.py             # env reading
+  llm.py                # Ollama HTTP client (chat + embeddings)
   data_loader.py        # CSVs -> DataFrames (pandas)
-  rag.py                # parse PDF (pymupdf), chunk por seção, embed, retrieve
-  tools.py              # definições + implementações das ferramentas
-  agent.py              # loop de function calling (ReAct)
+  rag.py                # PDF parsing (pymupdf), chunk by section, embed, retrieve
+  tools.py              # tool definitions + implementations
+  agent.py              # function calling (ReAct) loop
   prompts.py            # system prompt / persona
-  guardrails.py         # redação de PII + detecção de prompt injection
-  observability.py      # traces/spans no Langfuse (opt-in)
-  main.py               # FastAPI (/chat, /health) + serve a UI
-static/index.html       # chat UI (HTML/CSS/JS vanilla)
-examples/               # 5 conversas de exemplo
-eval/eval_agent.py      # harness de avaliação (6 cenários com asserts)
-tests/test_unit.py      # testes unitários determinísticos (sem LLM)
+  guardrails.py         # PII redaction + prompt injection detection
+  observability.py      # Langfuse traces/spans (opt-in)
+  main.py               # FastAPI (/chat, /health) + serves the UI
+static/index.html       # chat UI (vanilla HTML/CSS/JS)
+examples/               # 5 example conversations
+eval/eval_agent.py      # evaluation harness (6 scenarios with assertions)
+tests/test_unit.py      # deterministic unit tests (no LLM)
 ```
 
-## Ferramentas (function calling)
+## Tools (function calling)
 
-| Ferramenta | Descrição |
+| Tool | Description |
 |---|---|
-| `search_products(query, max_price, category, in_stock_only)` | busca no catálogo |
-| `get_product_price(product_name)` | preço (com promoção ativa, se houver) |
-| `check_stock(product_name)` | disponibilidade qualitativa + status (disponível/esgotado/descontinuado/em breve) |
-| `get_order_status(order_id, email)` | status, rastreio, itens, entrega estimada (exige e-mail para confirmar identidade) |
-| `get_active_promotions()` | promoções ativas (`is_active == 1`) |
-| `search_policies(query)` | RAG sobre o manual (troca, frete, pagamento, horário, endereço) |
+| `search_products(query, max_price, category, in_stock_only)` | catalog search |
+| `get_product_price(product_name)` | price (with active promotion, if any) |
+| `check_stock(product_name)` | qualitative availability + status (available/out of stock/discontinued/coming soon) |
+| `get_order_status(order_id, email)` | status, tracking, items, estimated delivery (requires email to confirm identity) |
+| `get_active_promotions()` | active promotions (`is_active == 1`) |
+| `search_policies(query)` | RAG over the manual (returns, shipping, payment, hours, address) |
 
-## Como rodar
+## How to run
 
-### Pré-requisitos
+### Prerequisites
 
-- Python 3.11+ e um servidor Ollama acessível (configurado em `.env`).
+- Python 3.11+ and an accessible Ollama server (configured in `.env`).
 
-### 1. Instalar dependências
+### 1. Install dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Configurar (opcional)
+### 2. Configure (optional)
 
 ```bash
-cp .env.example .env   # ajuste OLLAMA_BASE_URL se necessário
+cp .env.example .env   # adjust OLLAMA_BASE_URL if needed
 ```
 
-### 3. Subir a API
+### 3. Start the API
 
 ```bash
 uvicorn app.main:app --reload --port 8000
-# ou
+# or
 python -m app.main
 ```
 
-### 4. Abrir o chat
+### 4. Open the chat
 
-Acesse `http://localhost:8000` no navegador.
+Go to `http://localhost:8000` in your browser.
 
-### 5. Testar via curl
+### 5. Test with curl
 
 ```bash
 curl -s http://localhost:8000/health
 
 curl -s -X POST http://localhost:8000/chat \
   -H "Content-Type: application/json" \
-  -d '{"message": "Qual o preço do Yamaha C40?", "session_id": "teste"}'
+  -d '{"message": "What is the price of the Yamaha C40?", "session_id": "test"}'
 ```
 
-## Configuração (ambientes)
+## Configuration (environments)
 
-As URLs são diferentes entre **local** e **produção** e são definidas por variáveis de ambiente
-(no `.env`, ignorado pelo git):
+The URLs differ between **local** and **production** and are set via environment variables
+(in `.env`, git-ignored):
 
-| Variável | Local (dev) | Produção |
+| Variable | Local (dev) | Production |
 |---|---|---|
-| `OLLAMA_BASE_URL` | seu servidor Ollama (ex.: `http://localhost:11434` ou um remoto) | Ollama do ambiente produtivo |
-| `API_BASE_URL` | vazio (mesma origem / localhost) | `https://artefact-api.t2o.com.br` |
+| `OLLAMA_BASE_URL` | your Ollama server (e.g. `http://localhost:11434` or a remote one) | the production Ollama |
+| `API_BASE_URL` | empty (same-origin / localhost) | `https://artefact-api.t2o.com.br` |
 
-> O endereço real do Ollama nunca fica no repositório: o `.env.example` traz apenas o default
-> `localhost`, e cada ambiente define o seu no `.env` local.
+> The real Ollama address never lives in the repository: `.env.example` only carries the
+> `localhost` default, and each environment sets its own in the local `.env`.
 
-## Docker (duas portas: API + UI)
+## Docker (two ports: API + UI)
 
-Para rodar no Portainer (ou `docker compose up`), o `docker-compose.yml` sobe dois serviços:
+To run in Portainer (or `docker compose up`), `docker-compose.yml` starts two services:
 
-- **`api`** — FastAPI na porta **8000** (acessível direto via curl);
-- **`web`** — nginx (proxy reverso) na porta **8080**, encaminhando tudo para o container
-  `api` — que serve a UI com a URL pública da API injetada.
+- **`api`** — FastAPI on port **8000** (accessible directly via curl);
+- **`web`** — nginx (reverse proxy) on port **8080**, forwarding everything to the `api`
+  container — which serves the UI with the public API URL injected.
 
 ```bash
 docker compose up -d --build
 ```
 
-Depois: UI em `http://localhost:8080` e API em `http://localhost:8000`.
+Then: UI at `http://localhost:8080` and API at `http://localhost:8000`.
 
-> Os containers acessam o Ollama remoto via `OLLAMA_BASE_URL` (não há Ollama no compose).
+> The containers reach the remote Ollama via `OLLAMA_BASE_URL` (there is no Ollama in the compose).
 
-### URLs de produção
+### Images and Portainer
+
+To build the images (locally, no push):
+
+```bash
+docker compose build              # produces artefact-api:latest and artefact-web:latest
+docker save artefact-api:latest artefact-web:latest -o dist/artefact-images.tar
+```
+
+In Portainer, use the `portainer-stack.yml` file (adjust `OLLAMA_BASE_URL`).
+
+### Production URLs
 
 - **UI (chat):** https://artefact.t2o.com.br
 - **API:** https://artefact-api.t2o.com.br
 
-A interface chama a API pela URL pública configurada em `API_BASE_URL` (no `.env`). Em
-desenvolvimento local essa variável fica vazia (mesma origem); em produção, aponte para
+The frontend calls the API through the public URL set in `API_BASE_URL` (in `.env`). In local
+development this variable is empty (same-origin); in production, point it to
 `https://artefact-api.t2o.com.br`.
 
-## Observabilidade (Langfuse)
+## Observability (Langfuse)
 
-O agente envia **traces** para o [Langfuse](https://langfuse.com) — opt-in e
-não-bloqueante: sem credenciais, o tracing fica desativado e o atendimento funciona
-normalmente; falhas de rede/SDK do Langfuse são logadas e nunca derrubam uma resposta.
+The agent sends **traces** to [Langfuse](https://langfuse.com) — opt-in and non-blocking:
+without credentials, tracing is disabled and service works normally; Langfuse network/SDK
+failures are logged and never break an answer.
 
-**O que é capturado** por conversa:
+**What is captured** per conversation:
 
 ```
-trace "chat" (agent, com session_id)
-├── generation "llm"   — uma por tentativa de modelo (kimi e/ou gemma), com modelo,
-│                         tokens (input/output) e saída ou erro
-└── tool "check_stock" / "get_product_price" / ... — argumentos e resultado
+trace "chat" (agent, with session_id)
+├── generation "llm"   — one per model attempt (kimi and/or gemma), with model,
+│                         tokens (input/output) and output or error
+└── tool "check_stock" / "get_product_price" / ... — arguments and result
 ```
 
-**Configuração** (variáveis de ambiente):
+**Configuration** (environment variables):
 
-| Variável | Descrição |
+| Variable | Description |
 |---|---|
-| `LANGFUSE_PUBLIC_KEY` | chave pública do projeto |
-| `LANGFUSE_SECRET_KEY` | chave secreta do projeto |
-| `LANGFUSE_HOST` | opcional — só para self-hosted (ex.: `http://localhost:3000`) |
+| `LANGFUSE_PUBLIC_KEY` | project public key |
+| `LANGFUSE_SECRET_KEY` | project secret key |
+| `LANGFUSE_HOST` | optional — only for self-hosted (e.g. `http://localhost:3000`) |
 
-Duas formas de usar:
+Two ways to use it:
 
-1. **Langfuse Cloud** — crie um projeto gratuito, gere as chaves e defina
+1. **Langfuse Cloud** — create a free project, generate the keys and set
    `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`.
-2. **Self-hosted (Docker)** — o `docker-compose.yml` traz um serviço Langfuse + Postgres
-   atrás do profile `observability`:
+2. **Self-hosted (Docker)** — `docker-compose.yml` ships a Langfuse + Postgres service behind
+   the `observability` profile:
 
    ```bash
    docker compose --profile observability up -d
    ```
 
-   Depois acesse `http://localhost:3000`, crie as chaves do projeto e aponte
-   `LANGFUSE_HOST=http://langfuse:3000` (rede interna) no serviço `api`.
+   Then go to `http://localhost:3000`, create the project keys and set
+   `LANGFUSE_HOST=http://langfuse:3000` (internal network) on the `api` service.
 
-
-## Verificação end-to-end
+## End-to-end verification
 
 1. `pip install -r requirements.txt`
 2. `uvicorn app.main:app --reload`
-3. Abrir `http://localhost:8000` → chat HTML.
-4. Conferir via `curl` os 5 cenários de `examples/` — as ferramentas chamadas aparecem nos logs
-   (`tool call -> ...`) e no campo `tool_calls` da resposta.
-5. Rodar o harness de avaliação: `python eval/eval_agent.py` (espera-se 6/6 cenários PASS).
+3. Open `http://localhost:8000` → chat HTML.
+4. Check the 5 scenarios in `examples/` via `curl` — the called tools appear in the logs
+   (`tool call -> ...`) and in the response's `tool_calls` field.
+5. Run the evaluation harness: `python eval/eval_agent.py` (expect 6/6 scenarios PASS).
 
+## Decisions and rationale
 
-## Decisões e justificativas
+- **Model**: `kimi-k2.5:cloud` (default, configurable via `OLLAMA_MODEL`), with
+  `gemma4:31b-cloud` as automatic fallback. Embeddings via `embeddinggemma:latest`.
+  The primary model was chosen through a **comparative quality/cost test**: we ran the same
+  challenge scenarios (price, stock, order status, return and out-of-scope) on
+  `deepseek-v4-pro:cloud` and `kimi-k2.5:cloud`. Kimi won on quality — it called the tools more
+  precisely, with less price/stock hallucination and better adherence to the persona tone —
+  while keeping latency and cost equivalent (or lower) for the demo's volume. That made it the
+  default, while `deepseek` remained the comparison reference. The `gemma4:31b-cloud` fallback
+  covers outages of the primary model without interrupting service.
+- **Timeout**: the agent has a `RESPONSE_TIMEOUT` time budget (default **20s**) to produce the
+  answer. The chain tries kimi and, on failure, gemma, respecting the remaining time; a reserve
+  (`FALLBACK_RESERVE`) guarantees time for the secondary model, and the deadline is also
+  propagated to embedding generation (RAG). If the deadline passes (or both models fail), it
+  returns a friendly message (*"I couldn't answer right now. Could you try again?"*).
+- **Conversation language**: the agent **follows the customer's language** — if the conversation
+  starts in Portuguese, it answers in Portuguese; if it starts in English (or another language),
+  it follows that language. There is no forced translation: the rule lives in the system prompt,
+  and Portuguese is the default when the language is unclear. The data (catalog, manual) stays in
+  Portuguese, and retrieval (RAG + token search) is multilingual enough to match terms such as
+  "guitar"→"guitarra" and "return policy"→manual sections.
+- **History**: in memory per `session_id` (sliding window of 40 messages). Enough for the demo;
+  disk/Redis persistence is a future improvement.
+- **Data**: `price_brl` → float; `specs` (JSON string) → dict; name normalization (lowercase +
+  diacritics removal) for search; product status distinction (`active`+stock>0, `active`+stock=0,
+  `discontinued`, `coming_soon`) per policy 7.3 (out of stock/discontinued → suggest alternative).
+- **RAG**: chunking by manual section (1–10), cosine retrieval with a minimum relevance
+  threshold. Embeddings are pre-computed once at startup (`lru_cache`).
+- **Observability**: Langfuse traces/spans (agent → LLM generation → tool), with model, tokens
+  and latency per attempt. It is opt-in (no keys = disabled) and non-blocking — Langfuse failures
+  never affect the service.
+- **Guardrails (defense in depth)**: prompt-injection protection in two layers — (1) safety
+  instructions in the system prompt (input treated as untrusted data) and (2) deterministic PII
+  redaction on the output (`guardrails.redact_pii` removes customer emails and names, even if the
+  model hallucinates). Sanitization is applied across the **whole flow** — answer, public
+  `tool_calls`, logs and Langfuse spans (`guardrails.sanitize`). Suspicious input is flagged by a
+  heuristic (`detect_injection`).
+- **Anti-hallucination (grounding)**: before delivering the answer,
+  `guardrails.validate_grounding` checks whether quoted prices came from a price tool. The
+  comparison is **exact** (Decimal, no tolerance), uses only the tool *results* as evidence (not
+  the arguments) and associates the price with the mentioned product. If a value is not grounded,
+  the answer is discarded in favor of a fallback.
+- **Minimal API exposure**: the `tool_calls` field (tool trace) is only returned with `DEBUG=1`;
+  in production the response contains only the final text. The Ollama server address is not in the
+  repository (default `localhost`; use the local `.env` for the real address).
+- **Deterministic unit tests** (no LLM) in `tests/test_unit.py`, covering PII redaction,
+  injection detection, grounding (exact comparison/association), product search and invalid
+  arguments (`python -m unittest tests.test_unit -v`).
+- **Memory strategy**: price/stock are dynamic data — the agent **always re-queries** the tool
+  on each question (history is context, never a source of price). This avoids false negatives in
+  grounding and keeps information up to date.
+- **Evaluation**: harness in `eval/eval_agent.py` running 6 scenarios against the agent and
+  checking observable properties (tool routing, no PII, no exact stock quantity, out-of-scope and
+  injection refusal), with pass/fail output and exit code.
 
-- **Modelo**: `kimi-k2.5:cloud` (padrão, configurável via `OLLAMA_MODEL`), com
-  `gemma4:31b-cloud` como fallback automático. Embeddings com `embeddinggemma:latest`.
-  A escolha do modelo principal veio de um **teste comparativo de qualidade e custo**: rodamos
-  os mesmos cenários do desafio (preço, estoque, status de pedido, devolução e fora de escopo)
-  em `deepseek-v4-pro:cloud` e `kimi-k2.5:cloud`. O kimi venceu em qualidade — chamou as
-  ferramentas de forma mais precisa, com menos alucinação de preço/estoque e melhor aderência
-  ao tom da persona — mantendo latência e custo equivalentes (ou menores) para o volume do demo.
-  Por isso virou o padrão, enquanto o `deepseek` ficou de referência da comparação. O fallback
-  `gemma4:31b-cloud` cobre indisponibilidades do modelo principal sem interromper o atendimento.
-- **Timeout**: o agente tem um orçamento de tempo de `RESPONSE_TIMEOUT` (padrão **20s**) para
-  produzir a resposta. A cadeia tenta o kimi e, em falha, o gemma, respeitando o tempo restante;
-  uma reserva (`FALLBACK_RESERVE`) garante tempo para o modelo secundário, e o deadline também é
-  propagado para a geração de embeddings (RAG). Se o prazo esgotar (ou os modelos falharem),
-  devolve uma mensagem amigável (*"não consegui te responder, pode tentar de novo?"*).
-- **Idioma do atendimento**: o agente **segue o idioma do cliente** — se a conversa começa
-  em português, responde em português; se começa em inglês (ou outro idioma), segue nesse
-  idioma. Não há tradução forçada: a regra vive no system prompt, e o português é o padrão
-  quando o idioma não está claro. Os dados (catálogo, manual) continuam em português, e a
-  recuperação (RAG + busca por tokens) é multilíngue o suficiente para casar termos como
-  "guitar"→"guitarra" e "return policy"→seções do manual.
-- **Histórico**: em memória por `session_id` (janela deslizante de 40 mensagens). Suficiente
-  para o demo; persistência em disco/Redis fica como melhoria futura.
-- **Dados**: `price_brl` → float; `specs` (JSON string) → dict; normalização de nomes
-  (minúsculas + remoção de diacríticos) para busca; distinção de status do produto
-  (`active`+estoque>0, `active`+estoque=0, `discontinued`, `coming_soon`) conforme a
-  política 7.3 (fora de estoque/descontinuado → sugerir alternativa).
-- **RAG**: chunking por seção do manual (1–10), recuperação por cosseno com limiar mínimo de
-  relevância. Os embeddings são pré-computados uma vez na inicialização (`lru_cache`).
-- **Observabilidade**: traces/spans no Langfuse (agente → geração LLM → ferramenta), com modelo,
-  tokens e latência por tentativa. É opt-in (sem chaves = desativado) e não-bloqueante — falhas
-  do Langfuse nunca afetam o atendimento.
-- **Guardrails (defesa em profundidade)**: proteção contra prompt injection em duas camadas —
-  (1) instruções de segurança no system prompt (entrada tratada como dado não confiável) e
-  (2) redação determinística de PII na saída (`guardrails.redact_pii` remove e-mails e nomes de
-  clientes, mesmo que o modelo alucine). A sanitização é aplicada em **todo o fluxo** — resposta,
-  `tool_calls` público, logs e spans do Langfuse (`guardrails.sanitize`). Entradas suspeitas são
-  sinalizadas por heurística (`detect_injection`).
-- **Anti-alucinação (grounding)**: antes de entregar a resposta, `guardrails.validate_grounding`
-  verifica se preços citados vieram de alguma ferramenta de preço. A comparação é **exata**
-  (Decimal, sem tolerância), usa apenas os *resultados* das ferramentas como evidência (não os
-  argumentos) e associa o preço ao produto citado. Se um valor não estiver fundamentado, a
-  resposta é descartada em favor de um fallback.
-- **Exposição mínima da API**: o campo `tool_calls` (trace das ferramentas) só é retornado com
-  `DEBUG=1`; em produção, a resposta contém apenas o texto final. O endereço do servidor Ollama
-  não fica no repositório (default `localhost`; use o `.env` local para o endereço real).
-- **Testes unitários determinísticos** (sem LLM) em `tests/test_unit.py`, cobrindo redação de PII,
-  detecção de injeção, grounding (comparação exata/associação), busca de produtos e argumentos
-  inválidos (`python -m unittest tests.test_unit -v`).
-- **Estratégia de memória**: preço/estoque são dados dinâmicos — o agente **sempre reconsulta** a
-  ferramenta a cada pergunta (o histórico serve de contexto, nunca de fonte de preço). Isso evita
-  falsos negativos no grounding e garante informação atualizada.
-- **Evaluation**: harness em `eval/eval_agent.py` que roda 6 cenários contra o agente e verifica
-  propriedades observáveis (roteamento de ferramenta, ausência de PII, sem quantidade exata em
-  estoque, recusa de fora-de-escopo e de injeção), com saída de sucesso/falha e exit code.
+## Known limitations
 
-## Limitações conhecidas
+- **PDF encoding**: the manual's font does not map accented characters correctly, so extraction
+  produces `�` in accents. `rag.py` removes the `U+FFFD` and normalizes accents (NFC/NFKD)
+  consistently **in chunks and queries**, preserving semantic retrieval; the raw text is never
+  shown to the client (it only guides the LLM's answer).
+- **Product search**: token-overlap heuristic (no inverted index/Levenshtein), adequate for the
+  dataset size.
+- **No streaming** of the response to the frontend (the UI waits for the full answer).
 
-- **Encoding do PDF**: a fonte do manual não mapeia corretamente caracteres acentuados, então a
-  extração produz `�` em acentos. O `rag.py` remove o `U+FFFD` e normaliza acentos (NFC/NFKD)
-  de forma consistente **em chunks e queries**, preservando a recuperação semântica; o texto
-  bruto não é exibido ao cliente (apenas guia a resposta do LLM).
-- **Busca de produtos**: heurística por sobreposição de tokens (sem índice invertido/Levenshtein),
-  adequada ao tamanho do dataset.
-- **Sem streaming** da resposta ao front (a UI aguarda a resposta completa).
+## What I would do with more time
 
-## O que eu faria com mais tempo
+- **Session management**: real customer authentication (login/JWT) tied to the session. Today the
+  conversation is identified only by an ephemeral `session_id`; email is used only to validate
+  identity for order lookups.
+- **Memory**: persist the history in Redis/Postgres instead of in memory (currently lost on
+  restart), with a configurable sliding window and optional conversation summarization.
+- **Human escalation**: when the agent cannot resolve (timeout, uncertainty or an explicit
+  request), hand off to a human agent via WhatsApp/phone (contacts already in the manual).
+- **More tests**: expand unit-test coverage (guardrails, search, tools) and turn the `eval/`
+  harness into an automated `pytest` suite, with coverage reporting.
+- **GitHub quality gates**: CI with lint (ruff/mypy), unit tests and the evaluation harness on
+  every PR, blocking merge on failure (branch protection).
+- **Automated deploy**: a CI/CD pipeline with GitHub Actions to build the Docker image and deploy
+  automatically across environments (staging → production) on every merge to `main`.
 
-- **Session management**: autenticação real do cliente (login/JWT) atrelada à sessão. Hoje a
-  conversa é identificada apenas por um `session_id` efêmero; o e-mail é usado só para validar
-  a identidade na consulta de pedido.
-- **Memory**: persistir o histórico em Redis/Postgres em vez de em memória (hoje se perde ao
-  reiniciar o processo), com janela deslizante configurável e eventual sumarização da conversa.
-- **Escalonamento humano**: quando o agente não conseguir resolver (timeout, incerteza ou pedido
-  explícito), encaminhar a um atendente humano via WhatsApp/telefone (contatos já no manual).
-- **Mais testes**: expandir a cobertura de testes unitários (guardrails, busca, ferramentas) e
-  transformar o harness de `eval/` em suíte automatizada com `pytest`, com relatório de cobertura.
-- **Quality gates no GitHub**: CI com lint (ruff/mypy), testes unitários e o harness de avaliação
-  rodando a cada PR, bloqueando merge em caso de falha (branch protection).
-- **Deploy automático**: pipeline de CI/CD com GitHub Actions para build da imagem Docker e deploy
-  automático nos ambientes (staging → produção) a cada merge na `main`.
+## Use of Claude Code in this project
 
-## Uso de Claude Code neste projeto
-
-O projeto foi desenvolvido com o Claude Code, em passos pequenos acompanhados e testados pelo autor, que fez os commits. A IA escreveu a maior parte do código e dos testes sob direção do autor, que definiu a stack, os modelos, as regras e a ordem do trabalho, e revisou o resultado. 
-As decisões de design (divisão dados-estruturados vs RAG, escolha de modelo, normalização) foram 
-validadas de forma humana, contra a sugestão da IA antes de serem fixadas. A revisão foi feita, além do QA Manual, por outros modelos como GLM e Deepseek.
-
-
+The project was developed with Claude Code, in small steps followed and tested by the author, who
+made the commits. The AI wrote most of the code and tests under the author's direction, who
+defined the stack, the models, the rules and the order of work, and reviewed the result.
+Design decisions (structured-data vs RAG split, model choice, normalization) were validated by a
+human against the AI's suggestion before being locked in. Review was done, besides manual QA, by
+other models such as GLM and Deepseek.
