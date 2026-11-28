@@ -59,8 +59,8 @@ TOOL_DEFINITIONS: list[dict] = [
         "type": "function",
         "function": {
             "name": "check_stock",
-            "description": "Verifica a disponibilidade (quantidade em estoque e status) de um "
-                           "produto pelo nome. Use quando o cliente perguntar se tem em estoque.",
+            "description": "Verifica a disponibilidade de um produto (se está em estoque, em que nível e "
+                           "o status) pelo nome. Use quando o cliente perguntar se tem em estoque.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -76,13 +76,17 @@ TOOL_DEFINITIONS: list[dict] = [
         "function": {
             "name": "get_order_status",
             "description": "Retorna status, código de rastreio, itens e previsão de entrega de um "
-                           "pedido. Use quando o cliente perguntar sobre o andamento de um pedido.",
+                           "pedido. Por privacidade (LGPD), exige o e-mail do cliente para verificar "
+                           "identidade: só retorna dados se o e-mail corresponder ao pedido.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "order_id": {"type": "integer", "description": "Número do pedido."},
+                    "email": {"type": "string",
+                              "description": "E-mail do cliente, usado para confirmar que ele é o "
+                                             "dono do pedido."},
                 },
-                "required": ["order_id"],
+                "required": ["order_id", "email"],
             },
         },
     },
@@ -156,13 +160,25 @@ def _match_products(query: str) -> list[dict]:
     return scored.head(10).to_dict("records")
 
 
+def _availability_hint(quantity: int) -> str:
+    """Traduz a quantidade em estoque para uma indicação qualitativa, sem revelar o número."""
+    if quantity <= 0:
+        return "esgotado"
+    if quantity <= 3:
+        return "poucas unidades"
+    if quantity <= 8:
+        return "estoque razoável"
+    return "bastante estoque"
+
+
 def _serialize_product(row: dict) -> dict:
+    qty = int(row["stock_quantity"]) if row["stock_quantity"] == row["stock_quantity"] else 0
     return {
         "id": int(row["product_id"]),
         "name": row["name"],
         "price_brl": row["price_brl"],
         "category": row["category_name"],
-        "stock": int(row["stock_quantity"]) if row["stock_quantity"] == row["stock_quantity"] else 0,
+        "availability": _availability_hint(qty),
         "status": row["status_label"],
         "description": row["description"],
     }
@@ -221,15 +237,16 @@ def check_stock(product_name: str) -> dict:
     prod = _find_product(product_name)
     if prod is None:
         return {"found": False, "message": f"Não encontrei '{product_name}' no catálogo."}
+    qty = int(prod["stock_quantity"]) if prod["stock_quantity"] == prod["stock_quantity"] else 0
     return {
         "found": True,
         "name": prod["name"],
-        "stock_quantity": int(prod["stock_quantity"]) if prod["stock_quantity"] == prod["stock_quantity"] else 0,
+        "availability": _availability_hint(qty),
         "status": prod["status_label"],
     }
 
 
-def get_order_status(order_id: int) -> dict:
+def get_order_status(order_id: int, email: str) -> dict:
     df = _data()["orders"]
     items_df = _data()["order_items"]
     products = _data()["products"]
@@ -240,7 +257,16 @@ def get_order_status(order_id: int) -> dict:
         return {"found": False, "message": f"Não encontrei o pedido #{order_id}."}
 
     o = order.iloc[0]
+
+    # Verificação de identidade por e-mail (privacidade/LGPD): sem correspondência,
+    # não revelamos nenhum dado do pedido.
     customer = customers[customers["customer_id"] == o["customer_id"]]
+    expected = str(customer.iloc[0]["email"]).strip().lower() if not customer.empty else ""
+    given = (email or "").strip().lower()
+    if not expected or given != expected:
+        return {"found": False, "authorized": False,
+                "message": "O e-mail informado não confere com este pedido. Não posso revelar "
+                           "dados do pedido sem confirmar a identidade do cliente."}
 
     # Itens do pedido (pode ser mais de um).
     item_rows = items_df[items_df["order_id"] == int(order_id)]
@@ -260,8 +286,8 @@ def get_order_status(order_id: int) -> dict:
         "total_brl": float(o["total_brl"]),
         "items": items,
     }
-    if not customer.empty:
-        result["customer_name"] = customer.iloc[0]["name"]
+    # Observação: NÃO retornamos nome/identidade do cliente — dado pessoal
+    # (LGPD/privacidade) que nunca deve sair da ferramenta.
     if o.get("tracking_code") and str(o["tracking_code"]) not in ("nan", ""):
         result["tracking_code"] = o["tracking_code"]
     if o.get("estimated_delivery") and str(o["estimated_delivery"]) not in ("nan", ""):
