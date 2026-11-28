@@ -53,12 +53,17 @@ def chat(messages: list[dict], tools: list[dict] | None = None,
         models.append(config.OLLAMA_MODEL_FALLBACK)
 
     last_exc: Exception | None = None
-    for m in models:
+    for i, m in enumerate(models):
         payload["model"] = m
         if deadline is not None:
-            timeout = deadline - time.monotonic()
-            if timeout <= 0:
+            remaining = deadline - time.monotonic()
+            # Reserva um tempo mínimo para os modelos seguintes (fallback), para
+            # que o principal não consuma todo o orçamento.
+            if i < len(models) - 1:
+                remaining -= config.FALLBACK_RESERVE
+            if remaining <= 0:
                 break
+            timeout = remaining
         else:
             timeout = config.REQUEST_TIMEOUT
 
@@ -77,10 +82,15 @@ def chat(messages: list[dict], tools: list[dict] | None = None,
     raise RuntimeError(f"Erro ao chamar o Ollama: {last_exc}") from last_exc
 
 
-def embed(text: str, model: str | None = None) -> list[float]:
-    """Chama /api/embeddings e devolve o vetor."""
+def embed(text: str, model: str | None = None, deadline: float | None = None) -> list[float]:
+    """Chama /api/embeddings e devolve o vetor, respeitando o `deadline` se informado."""
     payload = {"model": model or config.OLLAMA_EMBED_MODEL, "prompt": text}
-    resp = _client.post("/api/embeddings", json=payload)
+    timeout = config.REQUEST_TIMEOUT
+    if deadline is not None:
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            raise RuntimeError("tempo esgotado para embeddings")
+    resp = _client.post("/api/embeddings", json=payload, timeout=timeout)
     resp.raise_for_status()
     return resp.json()["embedding"]
 

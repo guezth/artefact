@@ -6,11 +6,14 @@ ferramenta `search_policies` faz RAG sobre o manual em PDF.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from . import config
 from .data_loader import load_data, normalize
 from .rag import search_policies as _search_policies
+
+logger = logging.getLogger("empório.tools")
 
 # --------------------------------------------------------------------------
 # Definições (function calling)
@@ -143,21 +146,32 @@ def _data() -> dict[str, Any]:
 
 
 def _match_products(query: str) -> list[dict]:
-    """Ranqueia produtos por sobreposição de tokens com a query."""
+    """Ranqueia produtos por relevância.
+
+    Correspondência exata/substring do nome completo recebe o maior peso; depois,
+    tokens presentes no nome valem mais que tokens em descrição/categoria. Não há
+    limite aqui — o corte é aplicado pelo chamador após os filtros.
+    """
     df = _data()["products"]
-    tokens = [t for t in normalize(query).split() if len(t) > 2]
+    q = normalize(query)
+    tokens = [t for t in q.split() if len(t) > 2]
     if not tokens:
         return []
 
     def score(row) -> int:
-        hay = f"{row['name_norm']} {row['desc_norm']} {normalize(row['category_name'])}"
-        return sum(1 for t in tokens if t in hay)
+        name = row["name_norm"]
+        s = 0
+        if q and q in name:
+            s += 1000
+        s += 10 * sum(1 for t in tokens if t in name)
+        s += sum(1 for t in tokens if t in row["desc_norm"] or t in normalize(row["category_name"]))
+        return s
 
     scored = df.assign(_score=df.apply(score, axis=1))
     scored = scored[scored["_score"] > 0].sort_values(
         ["_score", "price_brl"], ascending=[False, True]
     )
-    return scored.head(10).to_dict("records")
+    return scored.to_dict("records")
 
 
 def _availability_hint(quantity: int) -> str:
@@ -190,6 +204,7 @@ def _serialize_product(row: dict) -> dict:
 def search_products(query: str, max_price: float | None = None,
                     category: str | None = None, in_stock_only: bool = True) -> dict:
     matches = _match_products(query)
+    # Filtros ANTES do corte de 10 itens, para não descartar resultados válidos.
     if max_price is not None:
         matches = [m for m in matches if m["price_brl"] <= max_price]
     if category:
@@ -198,7 +213,7 @@ def search_products(query: str, max_price: float | None = None,
     if in_stock_only:
         matches = [m for m in matches if m["status_label"] == "disponível"]
 
-    items = [_serialize_product(m) for m in matches]
+    items = [_serialize_product(m) for m in matches[:10]]
     return {"count": len(items), "products": items}
 
 
@@ -311,8 +326,8 @@ def get_active_promotions() -> dict:
     return {"count": len(items), "promotions": items}
 
 
-def search_policies(query: str) -> dict:
-    results = _search_policies(query)
+def search_policies(query: str, deadline: float | None = None) -> dict:
+    results = _search_policies(query, deadline=deadline)
     return {"query": query, "results": results}
 
 
@@ -329,17 +344,33 @@ _TOOL_IMPL = {
 }
 
 
-def execute_tool(name: str, arguments: dict) -> str:
-    """Executa uma ferramenta e devolve o resultado serializado em JSON."""
+def execute_tool(name: str, arguments: dict, deadline: float | None = None) -> str:
+    """Executa uma ferramenta e devolve o resultado serializado em JSON.
+
+    Argumentos inválidos (TypeError) e falhas de execução são capturados e
+    devolvidos como erro JSON, para nunca interromper o agente (evita HTTP 502).
+    """
     fn = _TOOL_IMPL.get(name)
     if fn is None:
         return json.dumps({"error": f"Ferramenta desconhecida: {name}"}, ensure_ascii=False)
+
+    import inspect
+    params = inspect.signature(fn).parameters
+    kwargs = dict(arguments)
+    # Propaga o deadline apenas para ferramentas que o aceitam (ex.: RAG/embeddings).
+    if deadline is not None and "deadline" in params:
+        kwargs["deadline"] = deadline
+
     try:
-        result = fn(**arguments)
+        result = fn(**kwargs)
     except TypeError:
-        # Tenta filtrar apenas os argumentos aceitos pela função.
-        import inspect
-        valid = inspect.signature(fn).parameters
-        filtered = {k: v for k, v in arguments.items() if k in valid}
+        # Argumentos inválidos/excedentes: filtra para os aceitos pela função.
+        filtered = {k: v for k, v in kwargs.items() if k in params}
         result = fn(**filtered)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("falha na ferramenta %s: %s", name, exc)
+        return json.dumps(
+            {"error": f"Não consegui consultar {name}. Pode tentar de novo?"},
+            ensure_ascii=False,
+        )
     return json.dumps(result, ensure_ascii=False, default=str)

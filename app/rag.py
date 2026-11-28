@@ -82,13 +82,14 @@ def _load_embedding_matrix() -> tuple[np.ndarray, list[str]]:
     return matrix, chunks
 
 
-def search_policies(query: str, top_k: int | None = None) -> list[dict]:
+def search_policies(query: str, top_k: int | None = None,
+                    deadline: float | None = None) -> list[dict]:
     """Recupera as seções do manual mais relevantes para a query."""
     top_k = top_k or config.TOP_K_POLICIES
     from .llm import embed
 
     matrix, chunks = _load_embedding_matrix()
-    q = np.asarray(embed(normalize(query)), dtype=np.float32)
+    q = np.asarray(embed(normalize(query), deadline=deadline), dtype=np.float32)
     q = q / (np.linalg.norm(q) or 1.0)
 
     scores = matrix @ q

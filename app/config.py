@@ -29,6 +29,9 @@ REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "120.0"))
 # Orçamento total de tempo (segundos) para o agente produzir uma resposta.
 # Se exceder, o agente devolve uma mensagem amigável de "tente de novo".
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "20.0"))
+# Tempo (segundos) reservado para o modelo de fallback, para que o principal
+# não consuma todo o orçamento e inviabilize a segunda tentativa.
+FALLBACK_RESERVE = float(os.getenv("FALLBACK_RESERVE", "5.0"))
 
 # --- Observabilidade (Langfuse) -----------------------------------------
 # Opt-in: sem chaves configuradas, o tracing fica desativado.
