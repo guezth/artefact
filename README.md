@@ -187,6 +187,17 @@ Duas formas de usar:
    Depois acesse `http://localhost:3000`, crie as chaves do projeto e aponte
    `LANGFUSE_HOST=http://langfuse:3000` (rede interna) no serviço `api`.
 
+
+## Verificação end-to-end
+
+1. `pip install -r requirements.txt`
+2. `uvicorn app.main:app --reload`
+3. Abrir `http://localhost:8000` → chat HTML.
+4. Conferir via `curl` os 5 cenários de `examples/` — as ferramentas chamadas aparecem nos logs
+   (`tool call -> ...`) e no campo `tool_calls` da resposta.
+5. Rodar o harness de avaliação: `python eval/eval_agent.py` (espera-se 6/6 cenários PASS).
+
+
 ## Decisões e justificativas
 
 - **Modelo**: `kimi-k2.5:cloud` (padrão, configurável via `OLLAMA_MODEL`), com
@@ -272,17 +283,8 @@ Duas formas de usar:
 
 ## Uso de Claude Code neste projeto
 
-O desenvolvimento foi guiado com Claude Code, que produziu o código-fonte dos módulos (`app/`),
-a UI (`static/`), o `README`, o Docker e os exemplos, a partir do plano de arquitetura. As
-decisões de design (divisão dados-estruturados vs RAG, escolha de modelo, normalização) foram
-validadas empiricamente contra o Ollama remoto antes de serem fixadas. A revisão e os commits
-progressivos também foram realizados com o Claude Code.
+O projeto foi desenvolvido com o Claude Code, em passos pequenos acompanhados e testados pelo autor, que fez os commits. A IA escreveu a maior parte do código e dos testes sob direção do autor, que definiu a stack, os modelos, as regras e a ordem do trabalho, e revisou o resultado. 
+As decisões de design (divisão dados-estruturados vs RAG, escolha de modelo, normalização) foram 
+validadas de forma humana, contra a sugestão da IA antes de serem fixadas. A revisão foi feita, além do QA Manual, por outros modelos como GLM e Deepseek.
 
-## Verificação end-to-end
 
-1. `pip install -r requirements.txt`
-2. `uvicorn app.main:app --reload`
-3. Abrir `http://localhost:8000` → chat HTML.
-4. Conferir via `curl` os 5 cenários de `examples/` — as ferramentas chamadas aparecem nos logs
-   (`tool call -> ...`) e no campo `tool_calls` da resposta.
-5. Rodar o harness de avaliação: `python eval/eval_agent.py` (espera-se 6/6 cenários PASS).
