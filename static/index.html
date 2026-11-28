@@ -48,16 +48,52 @@
     }
     .msg { display: flex; gap: 10px; max-width: 90%; }
     .msg.user { align-self: flex-end; flex-direction: row-reverse; }
+    .msg.bot { flex-direction: column; align-items: flex-start; gap: 6px; }
     .bubble {
       padding: 12px 15px; border-radius: var(--radius); line-height: 1.5; font-size: 15px;
       white-space: pre-wrap; word-break: break-word;
     }
+    .bubble.html { white-space: normal; }
+    .bubble.html p { margin: 0 0 8px; }
+    .bubble.html p:last-child { margin-bottom: 0; }
+    .bubble.html ul { margin: 4px 0 8px; padding-left: 18px; }
+    .bubble.html li { margin: 2px 0; }
+    .bubble.html strong { color: var(--accent); font-weight: 700; }
+    .bubble.html code { font-family: monospace; font-size: 13px; background: rgba(0,0,0,.25); padding: 1px 5px; border-radius: 5px; }
     .msg.bot .bubble { background: var(--bubble-bot); border: 1px solid rgba(255,255,255,.05); }
     .msg.user .bubble { background: var(--bubble-user); color: #eafff4; }
-    .toolchip {
-      font-size: 11px; color: var(--muted); margin-top: 6px; font-family: monospace;
-      background: rgba(0,0,0,.25); padding: 3px 8px; border-radius: 6px; display: inline-block;
+    .reason-btn {
+      width: 26px; height: 26px; border-radius: 50%;
+      border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.25);
+      color: var(--muted); cursor: pointer; padding: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: color .15s, border-color .15s, transform .15s;
     }
+    .reason-btn:hover, .reason-btn.active { color: var(--accent); border-color: var(--accent); }
+    .reason-panel {
+      padding: 10px 12px; border-radius: 10px; font-size: 12px;
+      background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.08);
+    }
+    .reason-panel[hidden] { display: none; }
+    .reason-call { padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
+    .reason-call:last-child { border-bottom: none; }
+    .reason-call-name { font-weight: 700; color: var(--accent); font-family: monospace; margin-bottom: 4px; }
+    .reason-label {
+      font-size: 10px; text-transform: uppercase; letter-spacing: .06em;
+      color: var(--muted); margin: 6px 0 3px;
+    }
+    .reason-data { overflow-x: auto; }
+    .reason-data table { border-collapse: collapse; width: 100%; font-size: 11px; }
+    .reason-data th, .reason-data td {
+      text-align: left; padding: 4px 8px; border: 1px solid rgba(255,255,255,.08); vertical-align: top;
+    }
+    .reason-data th { color: var(--muted); font-weight: 600; white-space: nowrap; background: rgba(0,0,0,.18); }
+    .reason-data td { color: var(--text); }
+    .reason-data ul { margin: 0; padding-left: 18px; }
+    .reason-data .j-str { color: #b8e0c2; }
+    .reason-data .j-num { color: #e8b34b; }
+    .reason-data .j-bool { color: #9db8ff; }
+    .reason-data .j-null, .reason-data .j-empty { color: var(--muted); font-style: italic; }
     .typing { color: var(--muted); font-size: 14px; display: flex; gap: 4px; align-items: center; }
     .typing span { width: 6px; height: 6px; background: var(--muted); border-radius: 50%; animation: blink 1.2s infinite; }
     .typing span:nth-child(2) { animation-delay: .2s; }
@@ -109,19 +145,152 @@
     const send = document.getElementById("send");
     let sessionId = null;
 
+    const REASON_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.6.6 1 1.4 1 2.5h6c0-1.1.4-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg>';
+
+    function escapeHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function renderInline(s) {
+      let t = escapeHtml(s);
+      t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      t = t.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+      t = t.replace(/`([^`]+)`/g, "<code>$1</code>");
+      return t;
+    }
+
+    function renderMarkdown(md) {
+      const lines = md.split("\n");
+      let html = "";
+      let inList = false;
+      for (const raw of lines) {
+        const line = raw.trim();
+        const bullet = line.match(/^[-*•]\s+(.+)$/);
+        if (bullet) {
+          if (!inList) { html += "<ul>"; inList = true; }
+          html += "<li>" + renderInline(bullet[1]) + "</li>";
+        } else {
+          if (inList) { html += "</ul>"; inList = false; }
+          if (line === "") { html += "<br>"; }
+          else { html += "<p>" + renderInline(line) + "</p>"; }
+        }
+      }
+      if (inList) html += "</ul>";
+      return html;
+    }
+
+    function toValue(v) {
+      if (typeof v === "string") {
+        try { return JSON.parse(v); } catch (e) { return v; }
+      }
+      return v;
+    }
+
+    function jsonToHtml(value) {
+      if (value === null || value === undefined) return '<span class="j-null">null</span>';
+      if (typeof value === "boolean") return '<span class="j-bool">' + value + '</span>';
+      if (typeof value === "number") return '<span class="j-num">' + value + '</span>';
+      if (typeof value === "string") return '<span class="j-str">' + escapeHtml(value) + '</span>';
+      if (Array.isArray(value)) {
+        if (value.length === 0) return '<span class="j-empty">[vazio]</span>';
+        const isObjects = value.every(v => v !== null && typeof v === "object" && !Array.isArray(v));
+        if (isObjects) {
+          const keys = [...new Set(value.flatMap(v => Object.keys(v)))];
+          let h = '<table><thead><tr>';
+          keys.forEach(k => { h += '<th>' + escapeHtml(k) + '</th>'; });
+          h += '</tr></thead><tbody>';
+          value.forEach(row => {
+            h += '<tr>';
+            keys.forEach(k => { h += '<td>' + jsonToHtml(row[k]) + '</td>'; });
+            h += '</tr>';
+          });
+          h += '</tbody></table>';
+          return h;
+        }
+        return '<ul>' + value.map(v => '<li>' + jsonToHtml(v) + '</li>').join('') + '</ul>';
+      }
+      if (typeof value === "object") {
+        const entries = Object.entries(value);
+        if (entries.length === 0) return '<span class="j-empty">{vazio}</span>';
+        let h = '<table>';
+        entries.forEach(([k, v]) => {
+          h += '<tr><th>' + escapeHtml(k) + '</th><td>' + jsonToHtml(v) + '</td></tr>';
+        });
+        h += '</table>';
+        return h;
+      }
+      return escapeHtml(String(value));
+    }
+
+    function addReasonControls(wrap, tools) {
+      const btn = document.createElement("button");
+      btn.className = "reason-btn";
+      btn.type = "button";
+      btn.title = "Ver raciocínio";
+      btn.setAttribute("aria-label", "Ver raciocínio do agente");
+      btn.innerHTML = REASON_ICON;
+
+      const panel = document.createElement("div");
+      panel.className = "reason-panel";
+      panel.hidden = true;
+
+      tools.forEach(tc => {
+        const call = document.createElement("div");
+        call.className = "reason-call";
+        const name = document.createElement("div");
+        name.className = "reason-call-name";
+        name.textContent = tc.tool;
+        call.appendChild(name);
+
+        if (tc.arguments && Object.keys(tc.arguments).length) {
+          const label = document.createElement("div");
+          label.className = "reason-label";
+          label.textContent = "Argumentos";
+          call.appendChild(label);
+          const args = document.createElement("div");
+          args.className = "reason-data";
+          args.innerHTML = jsonToHtml(toValue(tc.arguments));
+          call.appendChild(args);
+        }
+
+        if (tc.result != null && tc.result !== "") {
+          const label = document.createElement("div");
+          label.className = "reason-label";
+          label.textContent = "Resultado";
+          call.appendChild(label);
+          const res = document.createElement("div");
+          res.className = "reason-data";
+          res.innerHTML = jsonToHtml(toValue(tc.result));
+          call.appendChild(res);
+        }
+
+        panel.appendChild(call);
+      });
+
+      btn.addEventListener("click", () => {
+        panel.hidden = !panel.hidden;
+        btn.classList.toggle("active", !panel.hidden);
+      });
+
+      wrap.appendChild(btn);
+      wrap.appendChild(panel);
+    }
+
     function addMessage(role, text, tools) {
       const wrap = document.createElement("div");
       wrap.className = "msg " + role;
       const bubble = document.createElement("div");
       bubble.className = "bubble";
-      bubble.textContent = text;
+      if (role === "bot") {
+        bubble.classList.add("html");
+        bubble.innerHTML = renderMarkdown(text);
+      } else {
+        bubble.textContent = text;
+      }
       wrap.appendChild(bubble);
       chatEl.appendChild(wrap);
-      if (tools && tools.length) {
-        const chip = document.createElement("div");
-        chip.className = "toolchip";
-        chip.textContent = "🛠 " + tools.map(t => t.tool).join(", ");
-        wrap.appendChild(chip);
+      if (role === "bot" && tools && tools.length) {
+        addReasonControls(wrap, tools);
       }
       chatEl.scrollTop = chatEl.scrollHeight;
       return bubble;
