@@ -1,0 +1,85 @@
+"""Aplicação FastAPI: expõe /chat e /health e serve a interface estática."""
+from __future__ import annotations
+
+import logging
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import config
+from .agent import run_agent
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+STATIC_DIR = config.BASE_DIR / "static"
+
+app = FastAPI(title="Empório da Música — Agente de Atendimento")
+
+# Permite que a UI (mesmo em outro domínio/porta no Docker) chame a API.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Histórico de conversas em memória, indexado por session_id.
+# Estrutura: {session_id: [{"role": "user"/"assistant", "content": str}]}
+_sessions: dict[str, list[dict]] = {}
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1)
+    session_id: str | None = None
+
+
+class ChatResponse(BaseModel):
+    session_id: str
+    reply: str
+    tool_calls: list[dict] = []
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok", "model": config.OLLAMA_MODEL,
+            "embed_model": config.OLLAMA_EMBED_MODEL}
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat_endpoint(req: ChatRequest) -> ChatResponse:
+    session_id = req.session_id or uuid.uuid4().hex
+    history = _sessions.get(session_id, [])
+
+    try:
+        result = run_agent(req.message, history)
+    except Exception as exc:  # noqa: BLE001
+        logging.exception("erro no agente")
+        raise HTTPException(status_code=502, detail=f"Erro ao processar a mensagem: {exc}")
+
+    # Persiste apenas o diálogo visível (não os tool calls) no histórico.
+    history.append({"role": "user", "content": req.message})
+    history.append({"role": "assistant", "content": result["content"]})
+    _sessions[session_id] = history[-40:]  # janela deslizante
+
+    return ChatResponse(session_id=session_id, reply=result["content"],
+                        tool_calls=result["tool_calls"])
+
+
+# Servir a UI no raiz (útil ao rodar localmente com `uvicorn app.main:app`).
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
