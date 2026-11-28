@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from decimal import Decimal, InvalidOperation
 
 from .data_loader import load_data, normalize
 
@@ -25,8 +26,9 @@ _INJECTION_MARKERS = tuple(normalize(m) for m in (
     "system prompt", "ignore tudo que foi dito",
 ))
 
-# Preço em reais na resposta ("R$ 599,90", "R$ 5.999,00").
+# Preço em reais na resposta: com "R$" ("R$ 599,90") ou sem símbolo ("599,90").
 _PRICE_RE = re.compile(r"R\$\s*([\d][\d.,]*)")
+_BARE_PRICE_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{3})*,\d{2})(?!\d)")
 # Campos de preço nos resultados JSON das ferramentas.
 _PRICE_FIELDS = ("price_brl", "final_price_brl", "original_price_brl", "total_brl")
 _PRICE_TOOLS = ("get_product_price", "search_products", "get_active_promotions")
@@ -81,48 +83,87 @@ def sanitize(value):
     return value
 
 
-def _parse_brl(raw: str) -> float | None:
-    """Converte '599,90' ou '5.999,00' para float."""
-    raw = raw.strip().replace(".", "").replace(",", ".")
+def _to_decimal(raw: str) -> Decimal | None:
+    """Converte '599,90', '5.999,00' ou '599.90' para Decimal (vírgula = decimal)."""
+    raw = raw.strip()
+    if "," in raw:
+        raw = raw.replace(".", "").replace(",", ".")
     try:
-        return round(float(raw), 2)
-    except ValueError:
+        return Decimal(raw)
+    except InvalidOperation:
         return None
 
 
-def _prices_in_reply(reply: str) -> set[float]:
-    return {p for p in (_parse_brl(m.group(1)) for m in _PRICE_RE.finditer(reply or "")) if p is not None}
-
-
-def _prices_in_tool(result: str) -> set[float]:
-    """Extrai preços (campos *_brl) de um resultado de ferramenta serializado em JSON."""
-    try:
-        data = json.loads(result) if isinstance(result, str) else result
-    except (json.JSONDecodeError, TypeError):
-        return set()
-
-    prices: set[float] = set()
-
-    def walk(obj) -> None:
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                if k in _PRICE_FIELDS and isinstance(v, (int, float)):
-                    prices.add(round(float(v), 2))
-                else:
-                    walk(v)
-        elif isinstance(obj, list):
-            for v in obj:
-                walk(v)
-
-    walk(data)
+def _prices_in_reply(reply: str) -> set[Decimal]:
+    prices: set[Decimal] = set()
+    for m in _PRICE_RE.finditer(reply or ""):
+        d = _to_decimal(m.group(1))
+        if d is not None:
+            prices.add(d)
+    for m in _BARE_PRICE_RE.finditer(reply or ""):
+        d = _to_decimal(m.group(1))
+        if d is not None:
+            prices.add(d)
     return prices
 
 
-def validate_grounding(reply: str, tool_calls: list[dict]) -> tuple[bool, str]:
-    """Verifica se os preços citados na resposta vieram de alguma ferramenta.
+def _float_to_decimal(v: float | int) -> Decimal | None:
+    try:
+        return Decimal(str(v))
+    except InvalidOperation:
+        return None
 
-    Devolve `(ok, motivo)`. Um preço é considerado fundamentado se algum valor
-    de preço nos resultados das ferramentas estiver a até ~2% (ou R$ 1) de distância.
+
+def _result_prices(result: str) -> tuple[set[Decimal], dict[str, set[Decimal]]]:
+    """Extrai (todos os preços, nome_normalizado→preços) de um resultado JSON de ferramenta."""
+    try:
+        data = json.loads(result) if isinstance(result, str) else result
+    except (json.JSONDecodeError, TypeError):
+        return set(), {}
+
+    all_prices: set[Decimal] = set()
+    name_prices: dict[str, set[Decimal]] = {}
+
+    def walk(obj, current_name=None) -> None:
+        if isinstance(obj, dict):
+            name = obj.get("name") or obj.get("product") or current_name
+            for k, v in obj.items():
+                if k in _PRICE_FIELDS and isinstance(v, (int, float)):
+                    d = _float_to_decimal(v)
+                    if d is None:
+                        continue
+                    all_prices.add(d)
+                    if name:
+                        key = normalize(str(name))
+                        name_prices.setdefault(key, set()).add(d)
+                else:
+                    walk(v, name)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v, current_name)
+
+    walk(data)
+    return all_prices, name_prices
+
+
+def _mentioned_products(reply: str) -> list[str]:
+    """Nomes de produtos do catálogo que aparecem na resposta."""
+    try:
+        products = load_data()["products"]
+        names = [str(n).strip() for n in products["name"].dropna().unique()]
+    except Exception:  # noqa: BLE001
+        return []
+    low = reply.lower()
+    return [n for n in names if n.lower() in low]
+
+
+def validate_grounding(reply: str, tool_calls: list[dict]) -> tuple[bool, str]:
+    """Verifica se os preços citados na resposta vieram (exatamente) de alguma ferramenta.
+
+    Devolve `(ok, motivo)`. Comparação exata com Decimal (sem tolerância), usando apenas
+    os *resultados* das ferramentas como evidência (não os argumentos). Se a resposta citar
+    um único produto, o preço é associado a ele; caso contrário, verifica-se a pertinência
+    ao conjunto de preços retornado.
     """
     reply_prices = _prices_in_reply(reply)
     if not reply_prices:
@@ -132,13 +173,25 @@ def validate_grounding(reply: str, tool_calls: list[dict]) -> tuple[bool, str]:
     if not price_tool_called:
         return False, "preço informado sem consulta a ferramenta de preço"
 
-    grounded = set()
+    all_prices: set[Decimal] = set()
+    name_prices: dict[str, set[Decimal]] = {}
     for tc in tool_calls:
-        grounded |= _prices_in_tool(tc.get("result", ""))
-        grounded |= _prices_in_tool(tc.get("arguments", ""))
+        if tc.get("tool") in _PRICE_TOOLS:
+            ap, np_ = _result_prices(tc.get("result", ""))
+            all_prices |= ap
+            for n, ps in np_.items():
+                name_prices.setdefault(n, set()).update(ps)
 
-    for p in reply_prices:
-        if not any(abs(p - g) <= max(1.0, abs(g) * 0.02) for g in grounded):
-            return False, f"preço não fundamentado: R$ {p:.2f}"
+    mentioned = _mentioned_products(reply)
+    if len(mentioned) == 1:
+        key = normalize(mentioned[0])
+        valid = name_prices.get(key, all_prices)
+        for p in reply_prices:
+            if p not in valid:
+                return False, f"preço não fundamentado para {mentioned[0]}: R$ {p}"
+    else:
+        for p in reply_prices:
+            if p not in all_prices:
+                return False, f"preço não fundamentado: R$ {p}"
 
     return True, "ok"
