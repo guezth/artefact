@@ -1,0 +1,36 @@
+# Stack do Portainer — Empório da Música
+#
+# Uso: no Portainer, "Stacks → Add stack → Web editor", cole este arquivo,
+# ajuste OLLAMA_BASE_URL (e API_BASE_URL) e clique em "Deploy the stack".
+#
+# Domínios (roteados no seu reverse proxy / load balancer):
+#   artefact.t2o.com.br       -> serviço "web"  (porta 80)
+#   artefact-api.t2o.com.br   -> serviço "api"  (porta 8000)
+
+services:
+  api:
+    image: artefact-api:latest
+    container_name: emporio-api
+    ports:
+      - "8000:8000"
+    environment:
+      OLLAMA_BASE_URL: http://SEU_OLLAMA_DE_PRODUCAO:11434   # <- ajustar
+      OLLAMA_MODEL: kimi-k2.5:cloud
+      OLLAMA_MODEL_FALLBACK: gemma4:31b-cloud
+      OLLAMA_EMBED_MODEL: embeddinggemma:latest
+      RESPONSE_TIMEOUT: 20
+      API_BASE_URL: https://artefact-api.t2o.com.br
+      DEBUG: 0
+      # LANGFUSE_PUBLIC_KEY: pk-lf-...
+      # LANGFUSE_SECRET_KEY: sk-lf-...
+      # LANGFUSE_HOST: http://localhost:3000
+    restart: unless-stopped
+
+  web:
+    image: artefact-web:latest
+    container_name: emporio-web
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    restart: unless-stopped
